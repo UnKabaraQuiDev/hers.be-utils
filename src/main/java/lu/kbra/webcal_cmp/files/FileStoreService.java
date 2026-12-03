@@ -116,7 +116,9 @@ public class FileStoreService {
 		final Path mappings = this.front.resolve("PATHS.csv");
 		if (!Files.isDirectory(this.root) || !Files.isReadable(this.root) || !Files.isWritable(this.root)
 				|| !Files.isRegularFile(mappings, LinkOption.NOFOLLOW_LINKS) || !Files.isReadable(mappings)) {
-			throw new IOException("OneDrive root or its PATHS.csv marker is missing/unreadable: " + this.root);
+			throw new IOException("OneDrive root or its PATHS.csv marker is missing/unreadable: " + this.root + " (" + mappings + ") ["
+					+ Files.isDirectory(this.root) + ", " + Files.isReadable(this.root) + ", " + Files.isWritable(this.root) + ", "
+					+ Files.isRegularFile(mappings, LinkOption.NOFOLLOW_LINKS) + ", " + Files.isReadable(mappings) + "]");
 		}
 		// Force an actual read, not just an existence check.
 		Files.readAllLines(mappings, StandardCharsets.UTF_8);
