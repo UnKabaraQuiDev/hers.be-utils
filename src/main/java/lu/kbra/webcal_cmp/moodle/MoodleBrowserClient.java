@@ -47,7 +47,7 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 @Service
-@Profile("files-hers")
+@Profile("files")
 public class MoodleBrowserClient {
 
 	private static final String MOODLE_HOST = "moodle.hers.be";

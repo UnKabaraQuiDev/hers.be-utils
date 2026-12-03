@@ -20,7 +20,7 @@ import lu.kbra.webcal_cmp.service.PushNotificationService;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-@Profile("files-hers")
+@Profile("files")
 @Service
 public class DwnService {
 

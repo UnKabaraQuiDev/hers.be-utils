@@ -39,7 +39,7 @@ import lombok.extern.slf4j.Slf4j;
 /** Shared, versioned file storage and PATHS.csv symlink mapping. No network scraping here. */
 @Slf4j
 @Service
-@Profile("files-hers")
+@Profile("files")
 public class FileStoreService {
 
 	private record Mapping(Path source, Path destination) {

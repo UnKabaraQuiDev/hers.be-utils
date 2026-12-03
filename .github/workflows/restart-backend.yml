@@ -50,8 +50,8 @@ jobs:
               ACTIVE_PROFILES="$(cat active_profiles)"
             fi
             ACTIVE_PROFILES="$(printf '%s' "$ACTIVE_PROFILES" | tr -d '[:space:]')"
-            if ! printf '%s' "$ACTIVE_PROFILES" | grep -Eq '^(menu|calendar|files-hers)(,(menu|calendar|files-hers))*$'; then
-              echo "Invalid active_profiles: expected comma-separated menu,calendar,files-hers" >&2
+            if ! printf '%s' "$ACTIVE_PROFILES" | grep -Eq '^(menu|calendar|files)(,(menu|calendar|files))*$'; then
+              echo "Invalid active_profiles: expected comma-separated menu,calendar,files" >&2
               exit 1
             fi
             export SPRING_PROFILES_ACTIVE="$ACTIVE_PROFILES"

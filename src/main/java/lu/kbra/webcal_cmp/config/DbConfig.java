@@ -36,13 +36,13 @@ public class DbConfig {
 		return new TableValidatorFactory(c);
 	}
 
-	@Profile("files-hers")
+	@Profile("files")
 	@Bean
 	QueryableTemplate myhersFileTable() {
 		return new QueryableTemplate(FileTable.class).setTableId("myhers-file-table").setName("myhers_file");
 	}
 
-	@Profile("files-hers")
+	@Profile("files")
 	@Bean
 	QueryableTemplate moodleFileTable() {
 		return new QueryableTemplate(FileTable.class).setTableId("moodle-file-table").setName("moodle_file");

@@ -34,7 +34,7 @@ import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
-@Profile({ "menu", "calendar", "files-hers" })
+@Profile({ "menu", "calendar", "files" })
 @Service
 public class PushNotificationService {
 

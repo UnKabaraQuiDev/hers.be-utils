@@ -19,7 +19,7 @@ import lu.kbra.webcal_cmp.moodle.MoodleService;
 
 import lombok.RequiredArgsConstructor;
 
-@Profile("files-hers")
+@Profile("files")
 @RestController
 @RequiredArgsConstructor
 public class DwnEndpoint {
