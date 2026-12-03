@@ -65,6 +65,7 @@ public class FileStoreService {
 			@Value("${dwn.moodle.target-dir}") final String moodleDir,
 			@Value("${dwn.retries:3}") final int retries,
 			@Value("${dwn.directory-retry-delay-seconds:5}") final int retryDelaySeconds) {
+		FileStoreService.log.info("Using root: {}, front: {}, myHers: {}, moodle: {}", rootDir, frontDir, myHersDir, moodleDir);
 		if (rootDir.isBlank() || frontDir.isBlank() || myHersDir.isBlank() || moodleDir.isBlank()) {
 			throw new IllegalArgumentException("OneDrive root, front and both backing directories must be configured");
 		}
