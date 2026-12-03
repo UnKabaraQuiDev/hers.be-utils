@@ -371,7 +371,8 @@ public class FileStoreService {
 					? FileStoreService.nextFreeLink(requested)
 					: requested;
 			if (!Files.exists(link, LinkOption.NOFOLLOW_LINKS)) {
-				Files.createSymbolicLink(link, link.getParent().relativize(backed));
+				Files.copy(link, link.getParent().relativize(backed), StandardCopyOption.REPLACE_EXISTING);
+				// Files.createSymbolicLink(link, link.getParent().relativize(backed));
 			}
 			final String relative = this.root.relativize(link).toString();
 			if (!Objects.equals(relative, entry.getLinkRelativePath())) {
