@@ -1,0 +1,42 @@
+version: 2
+updates:
+  - package-ecosystem: "maven" # See documentation for possible values
+    directories: # Location of package manifests
+      - "/"
+    schedule:
+      interval: "weekly"
+    assignees:
+      - "UnKabaraQuiDev"
+    labels:
+      - "ci"
+      - "dependencies"
+      - "java"
+    groups:
+      all-maven-updates:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "dependabot: "
+    pull-request-branch-name:
+      separator: "/"
+    target-branch: "dev"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    assignees:
+      - "UnKabaraQuiDev"
+    labels:
+      - "ci"
+      - "dependencies"
+      - "github-actions"
+    groups:
+      all-actions-updates:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "dependabot: "
+    pull-request-branch-name:
+      separator: "/"
+    target-branch: "dev"
