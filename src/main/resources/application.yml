@@ -47,6 +47,8 @@ pclib:
       dir-path: "${PCLIB_DB_SQLITE_PATH:./db}"
 
 dwn:
+  # Frontend file mode: symlink, hardlink or copy
+  mode: copy
   portal:
     username: ""
     password: ""

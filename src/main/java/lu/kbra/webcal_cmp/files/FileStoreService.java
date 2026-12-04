@@ -15,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -36,7 +37,7 @@ import lu.kbra.webcal_cmp.service.PushNotificationService;
 
 import lombok.extern.slf4j.Slf4j;
 
-/** Shared, versioned file storage and PATHS.csv symlink mapping. No network scraping here. */
+/** Shared, versioned file storage and PATHS.csv frontend mapping. No network scraping here. */
 @Slf4j
 @Service
 @Profile("files")
@@ -52,6 +53,7 @@ public class FileStoreService {
 	private final Path front;
 	private final Path myHersBack;
 	private final Path moodleBack;
+	private final DownloadMode mode;
 	private final int retries;
 	private final int retryDelaySeconds;
 
@@ -63,9 +65,11 @@ public class FileStoreService {
 			@Value("${dwn.link-dir}") final String frontDir,
 			@Value("${dwn.myhers.target-dir}") final String myHersDir,
 			@Value("${dwn.moodle.target-dir}") final String moodleDir,
+			@Value("${dwn.mode:copy}") final String mode,
 			@Value("${dwn.retries:3}") final int retries,
 			@Value("${dwn.directory-retry-delay-seconds:5}") final int retryDelaySeconds) {
-		FileStoreService.log.info("Using root: {}, front: {}, myHers: {}, moodle: {}", rootDir, frontDir, myHersDir, moodleDir);
+		this.mode = DownloadMode.parse(mode);
+		FileStoreService.log.info("Using root: {}, front: {}, myHers: {}, moodle: {}, mode: {}", rootDir, frontDir, myHersDir, moodleDir, this.mode);
 		if (rootDir.isBlank() || frontDir.isBlank() || myHersDir.isBlank() || moodleDir.isBlank()) {
 			throw new IllegalArgumentException("OneDrive root, front and both backing directories must be configured");
 		}
@@ -164,10 +168,10 @@ public class FileStoreService {
 				report.success(cleanCourse, cleanName, "restored", this.root.relativize(current).toString(), remoteHash);
 			}
 			// The hash is unchanged, but previous releases may have stored a
-			// mojibake name. Rename this version and its symlink without creating
+			// mojibake name. Rename this version and its frontend file without creating
 			// a fake new download/version. Never rename locally modified files.
 			this.renameUnchangedFile(source, latest, filename, cleanCourse, cleanName, remoteHash, report);
-			this.ensureLink(source, latest, report);
+			this.ensureFrontendFile(source, latest, report);
 			return; // Preserve local modifications to old OneDrive versions.
 		}
 		final List<FileData> reserved = new ArrayList<>(history);
@@ -187,7 +191,7 @@ public class FileStoreService {
 			}
 			throw e;
 		}
-		this.ensureLink(source, entry, report);
+		this.ensureFrontendFile(source, entry, report);
 		report.success(cleanCourse,
 				cleanName,
 				latest == null ? "new" : "updated",
@@ -225,7 +229,8 @@ public class FileStoreService {
 		if (!desired.startsWith(back) || desired.equals(back)) {
 			throw new IOException("Unsafe normalized backing file path: " + desired);
 		}
-		if (previous.equals(desired) && Objects.equals(entry.getOriginalName(), name) && Objects.equals(entry.getCourseCode(), course)) {
+		final boolean sameVersionPath = previous.equals(desired) || FileStoreService.isCollisionPath(desired, previous);
+		if (sameVersionPath && Objects.equals(entry.getOriginalName(), name) && Objects.equals(entry.getCourseCode(), course)) {
 			return;
 		}
 
@@ -235,7 +240,7 @@ public class FileStoreService {
 		final String previousLink = entry.getLinkRelativePath();
 		Path destination = previous;
 		boolean moved = false;
-		if (!previous.equals(desired)) {
+		if (!sameVersionPath) {
 			this.safeCreateDirectories(desired.getParent());
 			// Never overwrite another resource's bytes or a historical version.
 			final List<FileData> reserved = new ArrayList<>(this.courseHistory(source, previousCourse));
@@ -265,12 +270,13 @@ public class FileStoreService {
 		}
 		if (moved && previousLink != null && !previousLink.isBlank()) {
 			final Path oldLink = this.root.resolve(previousLink).normalize();
-			if (oldLink.startsWith(this.root) && !oldLink.equals(this.root) && FileStoreService.linkPointsTo(oldLink, previous)) {
-				try {
-					Files.delete(oldLink); // Own symlink only; never delete a real file.
-				} catch (final IOException e) {
-					FileStoreService.log.warn("Could not unlink old name {} after rename: {}", oldLink, e.getMessage());
+			try {
+				if (this.isFrontendPath(oldLink) && (DownloadMode.isSymbolicLinkTo(oldLink, previous)
+						|| this.isManagedFrontend(oldLink, destination, entry, true))) {
+					Files.deleteIfExists(oldLink);
 				}
+			} catch (final IOException e) {
+				FileStoreService.log.warn("Could not remove old frontend name {} after rename: {}", oldLink, e.getMessage());
 			}
 		}
 		if (moved) {
@@ -343,36 +349,60 @@ public class FileStoreService {
 		return result;
 	}
 
-	private void ensureLink(final FileSource source, final FileData entry, final DownloadReport report) {
+	private boolean isFrontendPath(final Path path) {
+		return path.startsWith(this.front) && !path.equals(this.front) && !path.equals(this.front.resolve("PATHS.csv"))
+				&& !path.startsWith(this.myHersBack) && !path.startsWith(this.moodleBack);
+	}
+
+	/** Only replace or remove links to our backing file or tracked, unmodified copies. */
+	private boolean isManagedFrontend(final Path path, final Path backed, final FileData entry, final boolean tracked) throws IOException {
+		return DownloadMode.isSymbolicLinkTo(path, backed) || DownloadMode.isHardLinkTo(path, backed)
+				|| (tracked && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+						&& Objects.equals(entry.getSha256(), FileStoreService.sha256(path)));
+	}
+
+	private void ensureFrontendFile(final FileSource source, final FileData entry, final DownloadReport report) {
 		try {
 			final Path backed = this.existingPath(source, entry);
 			if (!Files.isRegularFile(backed, LinkOption.NOFOLLOW_LINKS)) {
 				return;
 			}
-			final Path destination = this.mappingDestination(source == FileSource.MY_HERS ? this.myHersBack : this.moodleBack, backed);
+			final Path destination = this.mappingDestination(this.back(source), backed);
+			final Path current = entry.getLinkRelativePath() == null || entry.getLinkRelativePath().isBlank() ? null
+					: this.root.resolve(entry.getLinkRelativePath()).normalize();
+			if (current != null && !this.isFrontendPath(current)) {
+				throw new IOException("Invalid historical frontend path: " + current);
+			}
 			if (destination == null) {
-				if (entry.getLinkRelativePath() != null && !entry.getLinkRelativePath().isBlank()) {
-					final Path old = this.root.resolve(entry.getLinkRelativePath()).normalize();
-					if (old.startsWith(this.root) && FileStoreService.linkPointsTo(old, backed)) {
-						Files.deleteIfExists(old);
-						entry.setLinkRelativePath(null);
-						this.update(source, entry);
-					}
+				if (current != null && this.isManagedFrontend(current, backed, entry, true)) {
+					Files.deleteIfExists(current);
+					entry.setLinkRelativePath(null);
+					this.update(source, entry);
 				}
 				return;
 			}
-			this.safeCreateDirectories(destination.getParent());
-			final Path current = entry.getLinkRelativePath() == null ? null : this.root.resolve(entry.getLinkRelativePath()).normalize();
-			if (current != null && (!current.startsWith(this.root) || current.equals(this.root))) {
-				throw new IOException("Invalid historical symlink path");
+			if (!this.isFrontendPath(destination)) {
+				throw new IOException("Invalid frontend destination: " + destination);
 			}
-			final Path requested = destination;
-			final Path link = Files.exists(requested, LinkOption.NOFOLLOW_LINKS) && !FileStoreService.linkPointsTo(requested, backed)
-					? FileStoreService.nextFreeLink(requested)
-					: requested;
-			if (!Files.exists(link, LinkOption.NOFOLLOW_LINKS)) {
-				Files.copy(link, link.getParent().relativize(backed), StandardCopyOption.REPLACE_EXISTING);
-				// Files.createSymbolicLink(link, link.getParent().relativize(backed));
+			this.safeCreateDirectories(destination.getParent());
+
+			Path link = destination;
+			if (Files.exists(link, LinkOption.NOFOLLOW_LINKS)
+					&& !this.mode.matches(link, backed, link.equals(current))
+					&& !this.isManagedFrontend(link, backed, entry, link.equals(current))) {
+				// Reuse a previously assigned collision suffix on subsequent scans.
+				if (current != null && FileStoreService.isCollisionPath(destination, current)
+						&& (!Files.exists(current, LinkOption.NOFOLLOW_LINKS) || this.mode.matches(current, backed, true)
+								|| this.isManagedFrontend(current, backed, entry, true))) {
+					link = current;
+				} else {
+					link = FileStoreService.nextFreeLink(destination);
+				}
+			}
+			final boolean existed = Files.exists(link, LinkOption.NOFOLLOW_LINKS);
+			final boolean created = !this.mode.matches(link, backed, link.equals(current));
+			if (created) {
+				this.mode.create(link, backed, existed);
 			}
 			final String relative = this.root.relativize(link).toString();
 			if (!Objects.equals(relative, entry.getLinkRelativePath())) {
@@ -382,15 +412,22 @@ public class FileStoreService {
 					this.update(source, entry);
 				} catch (final RuntimeException e) {
 					entry.setLinkRelativePath(previous);
+					if (created && !existed) {
+						try {
+							Files.deleteIfExists(link);
+						} catch (final IOException cleanup) {
+							e.addSuppressed(cleanup);
+						}
+					}
 					throw e;
 				}
-				if (current != null && !current.equals(link) && FileStoreService.linkPointsTo(current, backed)) {
+				if (current != null && !current.equals(link) && this.isManagedFrontend(current, backed, entry, true)) {
 					Files.deleteIfExists(current);
 				}
 			}
 		} catch (final IOException | RuntimeException e) {
-			report.failure(entry.getCourseCode(), entry.getOriginalName() + " (symlink)", e);
-			FileStoreService.log.warn("Could not link {}: {}", entry.getRelativePath(), e.toString());
+			report.failure(entry.getCourseCode(), entry.getOriginalName() + " (" + this.mode.name().toLowerCase(Locale.ROOT) + ")", e);
+			FileStoreService.log.warn("Could not expose {} using {}: {}", entry.getRelativePath(), this.mode, e.toString());
 		}
 	}
 
@@ -402,7 +439,7 @@ public class FileStoreService {
 		for (final String line : Files.readAllLines(this.front.resolve("PATHS.csv"), StandardCharsets.UTF_8)) {
 
 			final String trimmed = line.strip();
-			if (trimmed.isEmpty() || trimmed.startsWith("#") || "source,destination".equalsIgnoreCase(trimmed)) {
+			if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("source,destination")) {
 				continue;
 			}
 
@@ -570,8 +607,15 @@ public class FileStoreService {
 		return current;
 	}
 
-	static boolean linkPointsTo(final Path link, final Path target) throws IOException {
-		return Files.isSymbolicLink(link) && link.getParent().resolve(Files.readSymbolicLink(link)).normalize().equals(target);
+	static boolean isCollisionPath(final Path requested, final Path candidate) {
+		if (!requested.getParent().equals(candidate.getParent())) {
+			return false;
+		}
+		final String name = requested.getFileName().toString();
+		final int dot = name.lastIndexOf('.');
+		final String stem = dot > 0 ? name.substring(0, dot) : name;
+		final String ext = dot > 0 ? name.substring(dot) : "";
+		return candidate.getFileName().toString().matches(Pattern.quote(stem) + "-[1-9][0-9]*" + Pattern.quote(ext));
 	}
 
 	static Path nextFreeLink(final Path requested) {
