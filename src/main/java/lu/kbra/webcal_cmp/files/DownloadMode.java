@@ -37,8 +37,16 @@ public enum DownloadMode {
 		};
 	}
 
-	/** Stage the file in the same directory so a failed copy cannot leave a partial frontend file. */
-	void create(final Path path, final Path target, final boolean replace) throws IOException {
+	/** Copy directly on FUSE; only native link modes use a staged rename. */
+	void create(final Path path, final Path target, final Path copySource, final boolean replace) throws IOException {
+		if (this == COPY) {
+			// The caller has already checked that an existing frontend is managed.
+			if (replace) {
+				Files.delete(path);
+			}
+			FileCopies.copyNew(copySource, path);
+			return;
+		}
 		final Path staging = Files.createTempFile(path.getParent(), ".partial-", ".tmp");
 		try {
 			switch (this) {
@@ -50,7 +58,7 @@ public enum DownloadMode {
 				Files.delete(staging);
 				Files.createLink(staging, target);
 			}
-			case COPY -> Files.copy(target, staging, StandardCopyOption.REPLACE_EXISTING);
+			case COPY -> throw new IllegalStateException("Copy mode does not stage on the destination filesystem");
 			}
 			if (replace) {
 				Files.move(staging, path, StandardCopyOption.REPLACE_EXISTING);

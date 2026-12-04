@@ -3,11 +3,9 @@ package lu.kbra.webcal_cmp.files;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -55,6 +53,7 @@ public class FileStoreService {
 	private final Path moodleBack;
 	private final DownloadMode mode;
 	private final int retries;
+	private final Path tempDir;
 	private final int retryDelaySeconds;
 
 	public FileStoreService(
@@ -66,10 +65,10 @@ public class FileStoreService {
 			@Value("${dwn.myhers.target-dir}") final String myHersDir,
 			@Value("${dwn.moodle.target-dir}") final String moodleDir,
 			@Value("${dwn.mode:copy}") final String mode,
+			@Value("${dwn.temp-dir:${java.io.tmpdir}}") final String tempDir,
 			@Value("${dwn.retries:3}") final int retries,
 			@Value("${dwn.directory-retry-delay-seconds:5}") final int retryDelaySeconds) {
 		this.mode = DownloadMode.parse(mode);
-		FileStoreService.log.info("Using root: {}, front: {}, myHers: {}, moodle: {}, mode: {}", rootDir, frontDir, myHersDir, moodleDir, this.mode);
 		if (rootDir.isBlank() || frontDir.isBlank() || myHersDir.isBlank() || moodleDir.isBlank()) {
 			throw new IllegalArgumentException("OneDrive root, front and both backing directories must be configured");
 		}
@@ -87,7 +86,15 @@ public class FileStoreService {
 		this.moodleTable = moodleTable;
 		this.notifications = notifications;
 		this.retries = Math.max(1, retries);
+		this.tempDir = Path.of(tempDir).toAbsolutePath().normalize();
+		if (this.tempDir.startsWith(this.root)) {
+			throw new IllegalArgumentException("dwn.temp-dir must be outside the OneDrive root");
+		}
 		this.retryDelaySeconds = Math.max(1, retryDelaySeconds);
+		FileStoreService.log.info("File storage: root={}, front={}, myHers={}, moodle={}, mode={}, temp={}, strategy={}, revision={}",
+				this.root, this.front, this.myHersBack, this.moodleBack, this.mode, this.tempDir,
+				this.mode == DownloadMode.COPY ? "direct-copy-no-rename" : "native-link",
+				System.getenv().getOrDefault("APP_GIT_REVISION", "unknown"));
 	}
 
 	public Path root() {
@@ -139,6 +146,9 @@ public class FileStoreService {
 			throws IOException,
 				InterruptedException {
 		this.verifyAvailable();
+		if (temp.toRealPath().startsWith(this.root.toRealPath())) {
+			throw new IOException("Download staging file must be outside the OneDrive root: " + temp);
+		}
 		final Path back = this.back(source);
 		final String filename = FileStoreService.safePart(originalName, "download");
 		final String cleanCourse = FileNameNormalizer.normalize(courseCode);
@@ -160,7 +170,8 @@ public class FileStoreService {
 		final String remoteHash = FileStoreService.sha256(temp);
 		final Path current = latest == null ? null : this.existingPath(source, latest);
 		if (latest != null && Objects.equals(remoteHash, latest.getSha256())) {
-			if (!Files.isRegularFile(current, LinkOption.NOFOLLOW_LINKS)) {
+			final boolean restore = !Files.isRegularFile(current, LinkOption.NOFOLLOW_LINKS);
+			if (restore) {
 				if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
 					throw new IOException("Cannot restore over a non-file: " + current);
 				}
@@ -171,7 +182,7 @@ public class FileStoreService {
 			// mojibake name. Rename this version and its frontend file without creating
 			// a fake new download/version. Never rename locally modified files.
 			this.renameUnchangedFile(source, latest, filename, cleanCourse, cleanName, remoteHash, report);
-			this.ensureFrontendFile(source, latest, report);
+			this.ensureFrontendFile(source, latest, restore ? temp : null, report);
 			return; // Preserve local modifications to old OneDrive versions.
 		}
 		final List<FileData> reserved = new ArrayList<>(history);
@@ -191,7 +202,7 @@ public class FileStoreService {
 			}
 			throw e;
 		}
-		this.ensureFrontendFile(source, entry, report);
+		this.ensureFrontendFile(source, entry, temp, report);
 		report.success(cleanCourse,
 				cleanName,
 				latest == null ? "new" : "updated",
@@ -201,8 +212,8 @@ public class FileStoreService {
 
 	/**
 	 * Repairs the latest backed file on a rescan when the server content is unchanged. Historical
-	 * versions and locally changed files are left alone. A database update failure rolls the move back,
-	 * and collisions never overwrite.
+	 * versions and locally changed files are left alone. A database update failure rolls the move back
+	 * or removes the new copy, and collisions never overwrite.
 	 */
 	private void renameUnchangedFile(
 			final FileSource source,
@@ -246,8 +257,13 @@ public class FileStoreService {
 			final List<FileData> reserved = new ArrayList<>(this.courseHistory(source, previousCourse));
 			reserved.removeIf(row -> Objects.equals(row.getRemoteId(), entry.getRemoteId()) && row.getVersion() == entry.getVersion());
 			destination = FileStoreService.availablePath(back, desired, reserved);
-			// A normal move refuses collisions; do not use REPLACE_EXISTING.
-			Files.move(previous, destination);
+			// Copy mode must not depend on a rename operation on OneDrive.
+			// Keep the original until the database points to the new copy.
+			if (this.mode == DownloadMode.COPY) {
+				FileCopies.copyNew(previous, destination);
+			} else {
+				Files.move(previous, destination);
+			}
 			moved = true;
 		}
 		entry.setRelativePath(back.relativize(destination).toString());
@@ -261,12 +277,23 @@ public class FileStoreService {
 			entry.setCourseCode(previousCourse);
 			if (moved) {
 				try {
-					Files.move(destination, previous);
+					if (this.mode == DownloadMode.COPY) {
+						Files.deleteIfExists(destination);
+					} else {
+						Files.move(destination, previous);
+					}
 				} catch (final IOException rollback) {
 					e.addSuppressed(rollback);
 				}
 			}
 			throw e;
+		}
+		if (moved && this.mode == DownloadMode.COPY) {
+			try {
+				Files.deleteIfExists(previous);
+			} catch (final IOException e) {
+				FileStoreService.log.warn("Could not remove old backing file {} after copy: {}", previous, e.getMessage());
+			}
 		}
 		if (moved && previousLink != null && !previousLink.isBlank()) {
 			final Path oldLink = this.root.resolve(previousLink).normalize();
@@ -298,7 +325,7 @@ public class FileStoreService {
 		if (!url.startsWith("https://") && !url.startsWith("http://")) {
 			throw new IOException("Unsupported external URL scheme");
 		}
-		final Path temp = Files.createTempFile("moodle-url-", ".url");
+		final Path temp = Files.createTempFile(Files.createDirectories(this.tempDir), "moodle-url-", ".url");
 		try {
 			Files.writeString(temp, "[InternetShortcut]\nURL=" + url.replace("\n", "").replace("\r", "") + "\n", StandardCharsets.UTF_8);
 			this.storeDownload(source, remoteId, courseCode, subdirectory, FileStoreService.safePart(name, "link") + ".url", temp, report);
@@ -361,7 +388,7 @@ public class FileStoreService {
 						&& Objects.equals(entry.getSha256(), FileStoreService.sha256(path)));
 	}
 
-	private void ensureFrontendFile(final FileSource source, final FileData entry, final DownloadReport report) {
+	private void ensureFrontendFile(final FileSource source, final FileData entry, final Path localDownload, final DownloadReport report) {
 		try {
 			final Path backed = this.existingPath(source, entry);
 			if (!Files.isRegularFile(backed, LinkOption.NOFOLLOW_LINKS)) {
@@ -402,7 +429,9 @@ public class FileStoreService {
 			final boolean existed = Files.exists(link, LinkOption.NOFOLLOW_LINKS);
 			final boolean created = !this.mode.matches(link, backed, link.equals(current));
 			if (created) {
-				this.mode.create(link, backed, existed);
+				// New/restored downloads have identical bytes in local staging. Avoid reading
+				// a just-created OneDrive file while its background upload is still running.
+				this.mode.create(link, backed, localDownload == null ? backed : localDownload, existed);
 			}
 			final String relative = this.root.relativize(link).toString();
 			if (!Objects.equals(relative, entry.getLinkRelativePath())) {
@@ -564,27 +593,15 @@ public class FileStoreService {
 	private void writeWithRetries(final Path temp, final Path destination) throws IOException, InterruptedException {
 		IOException last = null;
 		for (int i = 1; i <= this.retries; i++) {
-			Path staging = null;
 			try {
 				this.safeCreateDirectories(destination.getParent());
-				if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-					throw new IOException("Refusing to overwrite existing backing file: " + destination);
-				}
-				staging = Files.createTempFile(destination.getParent(), ".partial-", ".tmp");
-				Files.copy(temp, staging, StandardCopyOption.REPLACE_EXISTING);
-				try {
-					Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE);
-				} catch (final AtomicMoveNotSupportedException e) {
-					Files.move(staging, destination);
-				}
+				// The HTTP download is already complete in the local temp directory.
+				// Write the final name directly: FUSE may reject even non-atomic moves.
+				FileCopies.copyNew(temp, destination);
 				return;
 			} catch (final IOException e) {
 				last = e;
-				FileStoreService.log.warn("Cannot save {} (attempt {}/{}): {}", destination, i, this.retries, e.getMessage());
-			} finally {
-				if (staging != null) {
-					Files.deleteIfExists(staging);
-				}
+				FileStoreService.log.warn("Cannot save {} (attempt {}/{}): {}", destination, i, this.retries, e.toString());
 			}
 			if (i < this.retries) {
 				TimeUnit.SECONDS.sleep(Math.min(i * 3, 15));

@@ -49,6 +49,8 @@ pclib:
 dwn:
   # Frontend file mode: symlink, hardlink or copy
   mode: copy
+  # Local staging directory, outside the mounted download filesystem.
+  temp-dir: "${java.io.tmpdir}"
   portal:
     username: ""
     password: ""

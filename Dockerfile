@@ -13,6 +13,10 @@ RUN mvn clean package -B
 
 FROM mcr.microsoft.com/playwright/java:v1.64.0-noble
 
+ARG APP_GIT_REVISION=unknown
+LABEL org.opencontainers.image.revision=${APP_GIT_REVISION}
+ENV APP_GIT_REVISION=${APP_GIT_REVISION}
+
 # Ensure Java can access old Unicode filenames while migrating them to ASCII.
 ENV LANG=C.UTF-8 LC_ALL=C.UTF-8
 

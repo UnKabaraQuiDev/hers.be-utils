@@ -43,18 +43,21 @@ public class DwnPortalClient {
 	private final String password;
 	private final int downloadTimeoutSeconds;
 	private final int retries;
+	private final Path tempDir;
 
 	public DwnPortalClient(
 			@Value("${dwn.myhers.index}") final String index,
 			@Value("${dwn.portal.username}") final String username,
 			@Value("${dwn.portal.password}") final String password,
 			@Value("${dwn.download-timeout-seconds}") final int downloadTimeoutSeconds,
-			@Value("${dwn.retries}") final int retries) {
+			@Value("${dwn.retries}") final int retries,
+			@Value("${dwn.temp-dir:${java.io.tmpdir}}") final String tempDir) {
 		this.index = index == null || index.isBlank() ? null : URI.create(index);
 		this.username = username;
 		this.password = password;
 		this.downloadTimeoutSeconds = Math.max(20, downloadTimeoutSeconds);
 		this.retries = Math.max(1, retries);
+		this.tempDir = Path.of(tempDir).toAbsolutePath().normalize();
 		final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
 		this.http = HttpClient.newBuilder()
 				.cookieHandler(cookies)
@@ -321,7 +324,7 @@ public class DwnPortalClient {
 		if (depth > 4) {
 			throw new IOException("Too many Moodle resource redirects/previews");
 		}
-		final Path temp = Files.createTempFile("moodle-resource-", ".download");
+		final Path temp = Files.createTempFile(Files.createDirectories(this.tempDir), "moodle-resource-", ".download");
 		try {
 			final HttpRequest request = this.request(uri).GET().timeout(Duration.ofSeconds(this.downloadTimeoutSeconds)).build();
 			final HttpResponse<Path> response = this.http.send(request, HttpResponse.BodyHandlers.ofFile(temp));
@@ -464,7 +467,7 @@ public class DwnPortalClient {
 		DwnPortalClient.requirePortalUri(uri);
 		IOException last = null;
 		for (int attempt = 1; attempt <= this.retries; attempt++) {
-			final Path temp = Files.createTempFile("hers-portal-", ".download");
+			final Path temp = Files.createTempFile(Files.createDirectories(this.tempDir), "hers-portal-", ".download");
 			try {
 				final HttpRequest request = this.request(uri).GET().timeout(Duration.ofSeconds(this.downloadTimeoutSeconds)).build();
 				final HttpResponse<Path> response = this.http.send(request, HttpResponse.BodyHandlers.ofFile(temp));

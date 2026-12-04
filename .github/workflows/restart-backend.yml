@@ -14,6 +14,7 @@ on:
 
 jobs:
   deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -84,6 +85,17 @@ jobs:
             export DWN_FRONT_DIR="${{ vars.DWN_FRONT_DIR }}"
             export DWN_TARGET_HOST_DIR="${{ vars.DWN_TARGET_HOST_DIR }}"
 
-            docker compose up -d --remove-orphans
+            export APP_GIT_REVISION="$(git rev-parse HEAD)"
+            IMAGE="$(docker compose config --images)"
+            BUILT_REVISION="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE")"
+            if [ "$BUILT_REVISION" != "$APP_GIT_REVISION" ]; then
+              echo "Refusing stale image: built=$BUILT_REVISION expected=$APP_GIT_REVISION. Run Deploy Backend first." >&2
+              exit 1
+            fi
+            EXPECTED_IMAGE="$(docker image inspect --format '{{.Id}}' "$IMAGE")"
+            docker compose up -d --no-build --pull never --remove-orphans --force-recreate
+            RUNNING_IMAGE="$(docker inspect --format '{{.Image}}' hers.be-utils)"
+            test "$RUNNING_IMAGE" = "$EXPECTED_IMAGE"
+            echo "Started revision $APP_GIT_REVISION ($RUNNING_IMAGE)"
 
             docker image prune -f

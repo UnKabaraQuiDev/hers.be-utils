@@ -69,16 +69,19 @@ public class MoodleBrowserClient {
 	private final String password;
 	private final int timeoutMs;
 	private final int retries;
+	private final Path tempDir;
 
 	public MoodleBrowserClient(
 			@Value("${dwn.portal.username}") final String username,
 			@Value("${dwn.portal.password}") final String password,
 			@Value("${dwn.download-timeout-seconds}") final int downloadTimeoutSeconds,
-			@Value("${dwn.retries}") final int retries) {
+			@Value("${dwn.retries}") final int retries,
+			@Value("${dwn.temp-dir:${java.io.tmpdir}}") final String tempDir) {
 		this.username = username == null ? "" : username;
 		this.password = password == null ? "" : password;
 		this.timeoutMs = Math.max(20, downloadTimeoutSeconds) * 1000;
 		this.retries = Math.max(1, retries);
+		this.tempDir = Path.of(tempDir).toAbsolutePath().normalize();
 	}
 
 	public boolean configured() {
@@ -451,7 +454,7 @@ public class MoodleBrowserClient {
 					}
 					return this.downloadResource(target, depth + 1);
 				}
-				final Path temp = Files.createTempFile("moodle-file-", ".download");
+				final Path temp = Files.createTempFile(Files.createDirectories(MoodleBrowserClient.this.tempDir), "moodle-file-", ".download");
 				try {
 					Files.write(temp, bytes);
 					return new MoodleDownload(temp, MoodleBrowserClient.fileName(disposition, actual, contentType));

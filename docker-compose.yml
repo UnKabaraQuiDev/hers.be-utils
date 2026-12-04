@@ -1,12 +1,18 @@
 services:
   app:
+    image: hers.be-utils:local
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        APP_GIT_REVISION: ${APP_GIT_REVISION:-unknown}
     container_name: hers.be-utils
     ports:
       - "${CONTAINER_PORT}:8080"
     shm_size: "1gb"
+    # Local, writable staging area; cleared whenever the container stops.
+    tmpfs:
+      - /app/ext-downloads:rw,noexec,nosuid,nodev,size=1g,mode=1777
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-}
       CALENDAR_URL: ${CALENDAR_URL}
@@ -23,6 +29,7 @@ services:
       DWN_DIRECTORY_RETRY_DELAY_SECONDS: ${DWN_DIRECTORY_RETRY_DELAY_SECONDS:-5}
       DWN_LINK_DIR: /app/downloads/${DWN_FRONT_DIR:-}
       DWN_MODE: ${DWN_MODE:-copy}
+      DWN_TEMP_DIR: /app/ext-downloads
       DWN_ROOT_DIR: /app/downloads
       DWN_WEBHOOK_TOKEN: ${DWN_WEBHOOK_TOKEN}
       CALENDAR_PROXY_ENABLED: ${EXT_ENABLED}
