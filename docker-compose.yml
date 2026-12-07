@@ -15,6 +15,7 @@ services:
       - /app/ext-downloads:rw,noexec,nosuid,nodev,size=1g,mode=1777
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-}
+      SPRING_APPLICATION_HOST_URL: ${SPRING_APPLICATION_HOST_URL}
       CALENDAR_URL: ${CALENDAR_URL}
       MENU_FACEBOOK: ${MENU_FACEBOOK}
       NTFY_ALERT: ${NTFY_ALERT}
