@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import javax.imageio.ImageIO;
@@ -36,6 +37,10 @@ public class MenuOcrService {
 
 	private static final double[][] COLUMNS = { { 0.123, 0.293 }, { 0.300, 0.467 }, { 0.473, 0.637 }, { 0.647, 0.800 }, { 0.810, 0.956 } };
 	private static final double[][] ROWS = { { 0.322, 0.551 }, { 0.565, 0.789 } };
+	// On the sample menu, Tesseract can read "/11" as "M" or "/M".
+	private static final String DATE = "([0-9OIL]{1,2})\\s*(/\\s*[0-9OIL]{1,2}|/?\\s*M)";
+	private static final Pattern DATE_RANGE = Pattern.compile(
+			"(?<![0-9OIL])" + DATE + "\\s*(?:AU|[-–—])\\s*" + DATE + "(?![0-9OIL/])");
 
 	private final String executable;
 	private final String language;
@@ -59,7 +64,7 @@ public class MenuOcrService {
 			return Optional.empty();
 		}
 
-		final String heading = this.ocr(image, 0.275, 0.060, 0.750, 0.155, "6", null);
+		final String heading = this.ocr(image, 0.275, 0.060, 0.750, 0.155, "6", 4);
 		if (!MenuOcrService.matchesHeading(heading, this.title)) {
 			return Optional.empty();
 		}
@@ -73,7 +78,7 @@ public class MenuOcrService {
 						MenuOcrService.COLUMNS[day][1],
 						MenuOcrService.ROWS[row][1],
 						"6",
-						null);
+						4);
 				cells.add(new MenuData(monday.plusDays(day), row == 0 ? MealType.LUNCH : MealType.DINNER, MenuOcrService.cleanMeal(raw)));
 			}
 		}
@@ -90,36 +95,70 @@ public class MenuOcrService {
 	}
 
 	private boolean matchesDateRange(final BufferedImage image, final LocalDate monday) throws IOException, InterruptedException {
-		final String broad = this.ocr(image, 0.350, 0.151, 0.655, 0.225, "6", null);
+		final String broad = this.ocr(image, 0.350, 0.151, 0.655, 0.225, "6", 4);
 		if (MenuOcrService.matchesWeek(broad, monday)) {
 			return true;
 		}
 
-		final String tightLine = this.ocr(image, 0.380, 0.158, 0.600, 0.210, "7", null);
+		final String tightLine = this.ocr(image, 0.380, 0.158, 0.600, 0.210, "7", 4);
 		if (MenuOcrService.matchesWeek(tightLine, monday)) {
 			return true;
 		}
 
-		final String tightRawLine = this.ocr(image, 0.380, 0.158, 0.600, 0.210, "13", null);
+		final String tightRawLine = this.ocr(image, 0.380, 0.158, 0.600, 0.210, "13", 4);
 		if (MenuOcrService.matchesWeek(tightRawLine, monday)) {
 			return true;
 		}
 
 		// Some images perform better with the wider crop and raw-line mode.
-		final String broadRawLine = this.ocr(image, 0.350, 0.151, 0.655, 0.225, "13", null);
-		return MenuOcrService.matchesWeek(broadRawLine, monday);
+		final String broadRawLine = this.ocr(image, 0.350, 0.151, 0.655, 0.225, "13", 4);
+		if (MenuOcrService.matchesWeek(broadRawLine, monday)) {
+			return true;
+		}
+
+		// Stretch the date line horizontally to help separate the tightly spaced digits.
+		final String stretchedLine = this.ocr(image, 0.380, 0.158, 0.600, 0.210, "7", 2);
+		return MenuOcrService.matchesWeek(stretchedLine, monday);
 	}
 
-	/** Requires the Monday and Friday day numbers and at least one month. */
 	static boolean matchesWeek(final String scanned, final LocalDate monday) {
 		final LocalDate friday = monday.plusDays(4);
-		final String normalized = scanned.toUpperCase(Locale.ROOT).replace('O', '0').replace("M", "11").replace('I', '1').replace('L', '1');
-		final String firstDay = "%02d".formatted(monday.getDayOfMonth());
-		final String lastDay = "%02d".formatted(friday.getDayOfMonth());
-		final String startMonth = "%02d".formatted(monday.getMonthValue());
-		final String endMonth = "%02d".formatted(friday.getMonthValue());
-		return (normalized.contains(firstDay) || normalized.contains(lastDay))
-				&& (normalized.contains("/" + startMonth) || normalized.contains("/" + endMonth));
+		final var range = MenuOcrService.DATE_RANGE.matcher(scanned.toUpperCase(Locale.ROOT));
+		while (range.find()) {
+			final int startMonth = MenuOcrService.ocrNumber(range.group(2).replace("/", "").strip().replace("M", "11"));
+			final int endMonth = MenuOcrService.ocrNumber(range.group(4).replace("/", "").strip().replace("M", "11"));
+			final int startDay = MenuOcrService.ocrNumber(range.group(1));
+			final int endDay = MenuOcrService.ocrNumber(range.group(3));
+			// Only allow an OCR error when the other end confirms the week.
+			if (startDay == monday.getDayOfMonth() && startMonth == monday.getMonthValue()
+					&& MenuOcrService.matchesDate(endDay, endMonth, friday)
+					|| endDay == friday.getDayOfMonth() && endMonth == friday.getMonthValue()
+					&& MenuOcrService.matchesDate(startDay, startMonth, monday)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static int ocrNumber(final String digits) {
+		return Integer.parseInt(digits.replace('O', '0').replace('I', '1').replace('L', '1'));
+	}
+
+	private static boolean matchesDate(final int day, final int month, final LocalDate expected) {
+		if (month == expected.getMonthValue()) {
+			return MenuOcrService.matchesDay(day, expected.getDayOfMonth());
+		}
+		// Tesseract can also drop one of the repeated digits in "/11".
+		return day == expected.getDayOfMonth() && month == 1 && expected.getMonthValue() == 11;
+	}
+
+	private static boolean matchesDay(final int scanned, final int expected) {
+		return scanned / 10 == expected / 10 && MenuOcrService.matchesDigit(scanned % 10, expected % 10)
+				|| scanned % 10 == expected % 10 && MenuOcrService.matchesDigit(scanned / 10, expected / 10);
+	}
+
+	private static boolean matchesDigit(final int scanned, final int expected) {
+		return scanned == expected || scanned == 1 && expected == 7 || scanned == 7 && expected == 1;
 	}
 
 	static String cleanMeal(final String raw) {
@@ -152,7 +191,7 @@ public class MenuOcrService {
 			final double right,
 			final double bottom,
 			final String mode,
-			final String whitelist)
+			final int verticalScale)
 			throws IOException,
 				InterruptedException {
 		final int x = (int) Math.round(left * image.getWidth());
@@ -160,22 +199,18 @@ public class MenuOcrService {
 		final int w = Math.max(1, Math.min(image.getWidth() - x, (int) Math.round(right * image.getWidth()) - x));
 		final int h = Math.max(1, Math.min(image.getHeight() - y, (int) Math.round(bottom * image.getHeight()) - y));
 
-		final BufferedImage enlarged = new BufferedImage(w * 4, h * 4, BufferedImage.TYPE_BYTE_GRAY);
+		final BufferedImage enlarged = new BufferedImage(w * 4, h * verticalScale, BufferedImage.TYPE_BYTE_GRAY);
 		final Graphics2D g = enlarged.createGraphics();
 		try {
 			g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-			g.drawImage(image.getSubimage(x, y, w, h), 0, 0, w * 4, h * 4, null);
+			g.drawImage(image.getSubimage(x, y, w, h), 0, 0, w * 4, h * verticalScale, null);
 		} finally {
 			g.dispose();
 		}
 		final Path input = Files.createTempFile("menu-cell-", ".png");
 		try {
 			ImageIO.write(enlarged, "png", input.toFile());
-			final List<String> command = new ArrayList<>(
-					List.of(this.executable, input.toString(), "stdout", "-l", this.language, "--psm", mode));
-			if (whitelist != null) {
-				command.addAll(List.of("-c", "tessedit_char_whitelist=" + whitelist));
-			}
+			final List<String> command = List.of(this.executable, input.toString(), "stdout", "-l", this.language, "--psm", mode);
 			final Process process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
 			if (!process.waitFor(20, TimeUnit.SECONDS)) {
 				process.destroyForcibly();

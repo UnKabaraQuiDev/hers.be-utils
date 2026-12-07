@@ -17,6 +17,8 @@
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<start-class>lu.kbra.webcal_cmp.WMain</start-class>
 		<java.version>21</java.version>
+		<!-- Match the JUnit Jupiter version managed by PCLib. -->
+		<junit-jupiter.version>6.1.3</junit-jupiter.version>
 		<docker.image.prefix>${project.groupId}</docker.image.prefix>
 	</properties>
 
