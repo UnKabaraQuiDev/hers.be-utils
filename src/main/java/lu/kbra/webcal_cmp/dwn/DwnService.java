@@ -1,6 +1,7 @@
 package lu.kbra.webcal_cmp.dwn;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -121,6 +122,13 @@ public class DwnService {
 				final DwnPortalClient.Page modal = this.client.getPage(resource.url());
 				for (final Asset asset : PortalHtmlParser.assets(modal.html(), modal.uri())) {
 					this.downloadOne(course, asset, report);
+				}
+				final List<URI> links = PortalHtmlParser.supportLinks(modal.html(), modal.uri());
+				final String resourceId = PortalHtmlParser.query(resource.url(), "ai_idEs");
+				for (int i = 0; i < links.size(); i++) {
+					final String id = course.code() + ":" + resourceId + ":url:" + i;
+					report.checked();
+					this.store.storeUrl(FileSource.MY_HERS, id, course.code(), "", resource.title(), links.get(i).toASCIIString(), report);
 				}
 			} catch (final InterruptedException e) {
 				throw e;

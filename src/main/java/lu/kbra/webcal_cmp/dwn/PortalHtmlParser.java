@@ -4,6 +4,7 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -93,6 +94,29 @@ public final class PortalHtmlParser {
 			found.putIfAbsent(es + ":" + file, new Asset(es, file, FileNameNormalizer.normalize(name), url));
 		}
 		return List.copyOf(found.values());
+	}
+
+	public static List<URI> supportLinks(final String html, final URI pageUri) {
+		final Document document = Jsoup.parse(html, pageUri.toString());
+		final Element description = document.selectFirst("#as_description");
+		final Element support = description == null ? null : description.closest("table");
+		if (support == null) {
+			return List.of();
+		}
+		final var links = new LinkedHashSet<URI>();
+		for (final Element anchor : support.select("a[target=_blank][href]")) {
+			final URI url;
+			try {
+				url = PortalHtmlParser.resolve(pageUri, anchor.attr("href"));
+			} catch (final IllegalArgumentException ignored) {
+				continue;
+			}
+			if (url.getHost() != null && ("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))
+					&& !pageUri.getHost().equalsIgnoreCase(url.getHost())) {
+				links.add(url);
+			}
+		}
+		return List.copyOf(links);
 	}
 
 	static URI resolve(final URI base, final String raw) {
