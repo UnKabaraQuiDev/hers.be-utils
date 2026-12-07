@@ -5,7 +5,9 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -101,7 +103,12 @@ public class FileStoreService {
 		return this.root;
 	}
 
-	public void awaitAvailable(final FileSource source) throws IOException, InterruptedException {
+	public synchronized void prepareScan(final FileSource source) throws IOException, InterruptedException {
+		this.awaitAvailable(source);
+		this.removeMissingEntries(source, this.table(source).entries());
+	}
+
+	private void awaitAvailable(final FileSource source) throws IOException, InterruptedException {
 		IOException last = null;
 		for (int i = 1; i <= this.retries; i++) {
 			try {
@@ -135,7 +142,7 @@ public class FileStoreService {
 		Files.readAllLines(mappings, StandardCharsets.UTF_8);
 	}
 
-	public void storeDownload(
+	public synchronized void storeDownload(
 			final FileSource source,
 			final String remoteId,
 			final String courseCode,
@@ -165,24 +172,15 @@ public class FileStoreService {
 		if (!base.startsWith(back)) {
 			throw new IOException("Unsafe backing file path");
 		}
-		final List<? extends FileData> history = this.history(source, remoteId);
+		final List<FileData> history = this.removeMissingEntries(source, this.table(source).byRemoteId(remoteId));
 		final FileData latest = history.stream().max(Comparator.comparingInt(FileData::getVersion)).orElse(null);
 		final String remoteHash = FileStoreService.sha256(temp);
-		final Path current = latest == null ? null : this.existingPath(source, latest);
 		if (latest != null && Objects.equals(remoteHash, latest.getSha256())) {
-			final boolean restore = !Files.isRegularFile(current, LinkOption.NOFOLLOW_LINKS);
-			if (restore) {
-				if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
-					throw new IOException("Cannot restore over a non-file: " + current);
-				}
-				this.writeWithRetries(temp, current);
-				report.success(cleanCourse, cleanName, "restored", this.root.relativize(current).toString(), remoteHash);
-			}
 			// The hash is unchanged, but previous releases may have stored a
 			// mojibake name. Rename this version and its frontend file without creating
 			// a fake new download/version. Never rename locally modified files.
 			this.renameUnchangedFile(source, latest, filename, cleanCourse, cleanName, remoteHash, report);
-			this.ensureFrontendFile(source, latest, restore ? temp : null, report);
+			this.ensureFrontendFile(source, latest, null, report);
 			return; // Preserve local modifications to old OneDrive versions.
 		}
 		final List<FileData> reserved = new ArrayList<>(history);
@@ -193,7 +191,7 @@ public class FileStoreService {
 		final int version = latest == null ? 1 : latest.getVersion() + 1;
 		final FileData entry = this.create(source, remoteId, version, cleanCourse, cleanName, relativePath, remoteHash);
 		try {
-			this.insert(source, entry);
+			this.table(source).insert(entry);
 		} catch (final RuntimeException e) {
 			try {
 				Files.deleteIfExists(destination);
@@ -334,12 +332,46 @@ public class FileStoreService {
 		}
 	}
 
-	private List<? extends FileData> history(final FileSource source, final String id) {
-		return source == FileSource.MY_HERS ? this.myHersTable.byRemoteId(id) : this.moodleTable.byRemoteId(id);
+	private FileTable table(final FileSource source) {
+		return source == FileSource.MY_HERS ? this.myHersTable : this.moodleTable;
+	}
+
+	private List<FileData> removeMissingEntries(final FileSource source, final List<FileData> entries) throws IOException {
+		final List<FileData> present = new ArrayList<>();
+		final List<FileData> missing = new ArrayList<>();
+		for (final FileData entry : entries) {
+			final Path backed = this.existingPath(source, entry);
+			try {
+				if (Files.readAttributes(backed, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).isRegularFile()) {
+					present.add(entry);
+					continue;
+				}
+			} catch (final NoSuchFileException ignored) {
+				// Propagate other I/O errors so an inaccessible file is not treated as missing.
+			}
+			missing.add(entry);
+		}
+		if (!missing.isEmpty()) {
+			this.verifyAvailable();
+		}
+		for (final FileData entry : missing) {
+			final String relativeLink = entry.getLinkRelativePath();
+			if (relativeLink != null && !relativeLink.isBlank()) {
+				final Path link = this.root.resolve(relativeLink).normalize();
+				if (this.isFrontendPath(link) && Files.exists(link, LinkOption.NOFOLLOW_LINKS)
+						&& link.getParent().toRealPath().equals(link.getParent())
+						&& this.isManagedFrontend(link, this.existingPath(source, entry), entry, true)) {
+					Files.deleteIfExists(link);
+				}
+			}
+			this.table(source).delete(entry);
+			FileStoreService.log.info("Removed {} database entry for missing backing file {}", source, entry.getRelativePath());
+		}
+		return present;
 	}
 
 	private List<FileData> courseHistory(final FileSource source, final String code) {
-		return new ArrayList<>(source == FileSource.MY_HERS ? this.myHersTable.byCourseCode(code) : this.moodleTable.byCourseCode(code));
+		return this.table(source).byCourseCode(code);
 	}
 
 	private Path back(final FileSource source) {
@@ -359,12 +391,8 @@ public class FileStoreService {
 				: new FileData(id, version, code, originalName, path, hash, now, null);
 	}
 
-	private void insert(final FileSource source, final FileData entry) {
-		(source == FileSource.MY_HERS ? this.myHersTable : this.moodleTable).loadIfExistsElseInsert(entry);
-	}
-
 	private void update(final FileSource source, final FileData entry) {
-		(source == FileSource.MY_HERS ? this.myHersTable : this.moodleTable).update(entry);
+		this.table(source).update(entry);
 	}
 
 	private Path existingPath(final FileSource source, final FileData entry) throws IOException {

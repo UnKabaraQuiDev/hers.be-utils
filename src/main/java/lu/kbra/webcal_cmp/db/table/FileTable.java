@@ -15,6 +15,9 @@ public abstract class FileTable extends DeferredDatabaseTable<FileData> {
 	}
 
 	@Query
+	public abstract List<FileData> entries();
+
+	@Query
 	public abstract List<FileData> byRemoteId(@Param String remoteId);
 
 	@Query

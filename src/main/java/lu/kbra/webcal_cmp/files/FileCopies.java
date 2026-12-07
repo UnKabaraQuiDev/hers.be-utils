@@ -17,9 +17,13 @@ final class FileCopies {
 	static void copyNew(final Path source, final Path destination) throws IOException {
 		boolean created = false;
 		try (InputStream input = Files.newInputStream(source)) {
+			final long copied;
 			try (OutputStream output = Files.newOutputStream(destination, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
 				created = true;
-				input.transferTo(output);
+				copied = input.transferTo(output);
+			}
+			if (Files.size(destination) != copied) {
+				throw new IOException("Incomplete copy at " + destination);
 			}
 		} catch (final IOException | RuntimeException e) {
 			if (created) {

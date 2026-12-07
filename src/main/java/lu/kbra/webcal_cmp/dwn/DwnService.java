@@ -71,7 +71,7 @@ public class DwnService {
 				DwnService.log.info("HERS file scraper disabled: portal credentials/index not configured");
 				return;
 			}
-			this.store.awaitAvailable(FileSource.MY_HERS);
+			this.store.prepareScan(FileSource.MY_HERS);
 			this.client.openPortal();
 			final DwnPortalClient.Page courseIndex = this.client.getCoursesPage();
 			final List<Course> courses = PortalHtmlParser.courses(courseIndex.html(), courseIndex.uri());

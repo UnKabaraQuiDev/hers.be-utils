@@ -82,7 +82,7 @@ public class MoodleService {
 				MoodleService.log.info("Moodle scraper disabled: courses URL or shared HERS credentials not configured");
 				return;
 			}
-			this.store.awaitAvailable(FileSource.MOODLE);
+			this.store.prepareScan(FileSource.MOODLE);
 			try (MoodleBrowserClient.Session browser = this.client.openSession()) {
 				final List<Course> courses = browser.enrolledCourses(this.coursesUrl);
 				for (final Course course : courses) {
