@@ -25,7 +25,7 @@ public class DwnScheduler {
 		this.moodle.scheduledScan();
 	}
 
-	@Scheduled(cron = "0 0 12 * * MON-FRI")
+	@Scheduled(cron = "0 0 9,10,11,12,13,14,15,16 * * MON-FRI")
 	public void twelve() {
 		this.files.scheduledScan();
 		this.moodle.scheduledScan();
